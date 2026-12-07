@@ -97,6 +97,50 @@ resource "scaleway_instance_server" "this" {
 }
 ```
 
+Some Scaleway products reject tags the others accept. The
+`scaleway_strict_tags` output gives one list per strict profile, without the
+tags the profile rejects:
+
+| Profile | Resources | Max tags | Max length per tag | Characters | `iac_git_url` |
+| ------- | --------- | -------- | ------------------ | ---------- | ------------- |
+| `iam` | IAM applications, groups, policies, users | 10 | 70 | `a-z A-Z 0-9 . _ - / = + @` and space | never set |
+| `key_manager` | Key Manager keys | 60 | 100 | `a-z A-Z 0-9 . _ - / = + @ :` and space | when valid |
+| `mongodb` | Managed MongoDB instances (on create) | no limit found | 255 | `a-z A-Z 0-9 _ - =` | never set |
+| `secret_manager` | Secret Manager secrets | 60 | 100 | `a-z A-Z 0-9 . _ - / = + @ :` and space | when valid |
+
+The other Scaleway products tested accept every tag of `default_tags_list`.
+When a profile limits the number of tags, the mandatory tags of the Scaleway
+Tagging Policy are kept first: the `iam` list can already hold 10 tags, so
+`slice()` it before adding yours. Check the tags added to a list with the
+`scaleway_strict_tag_rules` output, where an unknown limit is `null`:
+
+```hcl
+locals {
+  iam_default_tags = module.default_tags.scaleway_strict_tags.iam
+  # Keep room for the tag added below
+  iam_tags     = concat(slice(local.iam_default_tags, 0, min(9, length(local.iam_default_tags))), ["user_type=customer"])
+  iam_tag_rule = module.default_tags.scaleway_strict_tag_rules.iam
+}
+
+resource "scaleway_iam_application" "this" {
+  # ...
+  tags = local.iam_tags
+
+  lifecycle {
+    precondition {
+      condition = (
+        length(local.iam_tags) <= coalesce(local.iam_tag_rule.max_tags, length(local.iam_tags)) &&
+        alltrue([
+          for tag in local.iam_tags :
+          can(regex(local.iam_tag_rule.regex, tag)) && length(tag) <= coalesce(local.iam_tag_rule.max_length, length(tag))
+        ])
+      )
+      error_message = "Scaleway IAM rejects these tags: ${jsonencode(local.iam_tags)}."
+    }
+  }
+}
+```
+
 <!-- BEGINNING OF PRE-COMMIT-TERRAFORM DOCS HOOK -->
 ## Requirements
 
@@ -144,6 +188,8 @@ No modules.
 | ---- | ----------- |
 | <a name="output_default_tags"></a> [default\_tags](#output\_default\_tags) | Generated default tags. |
 | <a name="output_default_tags_list"></a> [default\_tags\_list](#output\_default\_tags\_list) | Generated default tags as a list of `key=value` strings. |
+| <a name="output_scaleway_strict_tag_rules"></a> [scaleway\_strict\_tag\_rules](#output\_scaleway\_strict\_tag\_rules) | Tag rules of each strict Scaleway profile: `regex` matches one `key=value` tag, `max_tags` and `max_length` are the maximum number of tags per resource and of characters per tag, `null` when unknown. Use them to check the tags added to `scaleway_strict_tags`. |
+| <a name="output_scaleway_strict_tags"></a> [scaleway\_strict\_tags](#output\_scaleway\_strict\_tags) | Generated default tags as lists of `key=value` strings, one per strict Scaleway profile (`iam`, `key_manager`, `mongodb`, `secret_manager`): the tags the profile rejects are dropped, `iac_git_url` is not set on `iam` and `mongodb`, and when the profile limits the number of tags, the mandatory tags of the Scaleway Tagging Policy are kept first. |
 <!-- END OF PRE-COMMIT-TERRAFORM DOCS HOOK -->
 
 ## Development
@@ -182,6 +228,15 @@ To update Terraform documentation in `README.md` run:
 
 ```shell
 make docs
+```
+
+### Tests
+
+To run the OpenTofu tests of `tests/`:
+
+```shell
+tofu init
+tofu test
 ```
 
 ### tflint and tfsec
